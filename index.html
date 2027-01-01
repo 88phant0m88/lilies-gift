@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>Подарок 🤍</title>
+<link rel="icon" href="data:,">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    height: 100%;
+    background: #000;
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  #scene { position: fixed; inset: 0; }
+  #scene canvas { display: block; }
+
+  #intro {
+    position: fixed; inset: 0;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    gap: 28px;
+    background: radial-gradient(ellipse at 50% 40%, #0a120c 0%, #000 75%);
+    z-index: 10;
+    transition: opacity 1.2s ease;
+    padding: 24px;
+    text-align: center;
+  }
+  #intro.hidden { opacity: 0; pointer-events: none; }
+  #intro .hint {
+    color: rgba(255,255,255,0.85);
+    font-size: 19px;
+    font-weight: 500;
+    letter-spacing: 0.2px;
+  }
+  #intro .sub {
+    color: rgba(160,220,175,0.55);
+    font-size: 14px;
+    margin-top: -18px;
+  }
+  #openBtn {
+    background: #fff;
+    color: #000;
+    border: none;
+    border-radius: 14px;
+    padding: 15px 34px;
+    font-size: 17px;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: 0 0 34px rgba(160,255,185,0.22);
+    transition: transform 0.15s ease;
+  }
+  #openBtn:active { transform: scale(0.95); }
+
+  #wish {
+    position: fixed;
+    left: 0; right: 0;
+    bottom: calc(7% + env(safe-area-inset-bottom, 0px));
+    text-align: center;
+    color: rgba(240,255,244,0.92);
+    font-family: Georgia, "Times New Roman", serif;
+    font-style: italic;
+    font-size: 19px;
+    line-height: 1.55;
+    padding: 0 30px;
+    opacity: 0;
+    transform: translateY(12px);
+    transition: opacity 2.2s ease, transform 2.2s ease;
+    z-index: 5;
+    pointer-events: none;
+    text-shadow: 0 0 18px rgba(140,255,170,0.35);
+  }
+  #wish.visible { opacity: 1; transform: translateY(0); }
+  #wish .heart { font-style: normal; font-size: 15px; opacity: 0.8; }
+
+  #fallback {
+    position: fixed; inset: 0;
+    display: none;
+    flex-direction: column;
+    align-items: center; justify-content: center;
+    color: #cfe8d4; text-align: center;
+    padding: 32px; gap: 16px;
+    font-size: 17px; line-height: 1.6;
+    z-index: 20;
+  }
+</style>
+</head>
+<body>
+<div id="scene"></div>
+
+<div id="intro">
+  <div class="hint">У меня для тебя кое-что.</div>
+  <div class="sub">✦</div>
+  <button id="openBtn">Открыть подарок</button>
+</div>
+
+<div id="wish">
+  Пусть сегодняшний день<br>станет чуть теплее.<br>
+  <span class="heart">🤍</span>
+</div>
+
+<div id="fallback">
+  <div>💐</div>
+  <div>Пусть сегодняшний день станет чуть теплее. 🤍</div>
+</div>
+
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+
+const tg = window.Telegram && window.Telegram.WebApp;
+if (tg) {
+  tg.ready();
+  tg.expand();
+  try { tg.setHeaderColor('#000000'); } catch (e) {}
+  try { tg.setBackgroundColor('#000000'); } catch (e) {}
+  try { tg.disableVerticalSwipes(); } catch (e) {}
+}
+const haptic = (kind) => {
+  try {
+    if (!tg || !tg.HapticFeedback) return;
+    if (kind === 'success') tg.HapticFeedback.notificationOccurred('success');
+    else tg.HapticFeedback.impactOccurred(kind);
+  } catch (e) {}
+};
+
+const WISH_LETTERS = [...'СИЯЮЩИЕЛИЛИИ'];
+const ALPHABET = [...'АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЫЬЭЮЯ'];
+const ATLAS_LETTERS = [...new Set([...WISH_LETTERS, ...ALPHABET])].slice(0, 36);
+const GRID = 6;
+const CELL = 64;
+
+function makeAtlas() {
+  const c = document.createElement('canvas');
+  c.width = c.height = GRID * CELL;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, c.width, c.height);
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 44px "Courier New", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ATLAS_LETTERS.forEach((ch, i) => {
+    const col = i % GRID, row = Math.floor(i / GRID);
+    ctx.fillText(ch, col * CELL + CELL / 2, row * CELL + CELL / 2 + 2);
+  });
+  const tex = new THREE.CanvasTexture(c);
+  tex.flipY = false;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  return tex;
+}
+
+// ---- bouquet geometry: collect target points ----
+const P = { pos: [], start: [], delay: [], letter: [], color: [], size: [], seed: [], alpha: [] };
+const rnd = (a, b) => a + Math.random() * (b - a);
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+
+function push(target, opts) {
+  P.pos.push(target.x, target.y, target.z);
+  const ang = Math.random() * Math.PI * 2;
+  const r = rnd(2.6, 5.2);
+  P.start.push(Math.cos(ang) * r, rnd(-3.2, 3.2), Math.sin(ang) * r);
+  P.delay.push(opts.delay);
+  P.letter.push(Math.floor(Math.random() * ATLAS_LETTERS.length));
+  P.color.push(opts.color.r, opts.color.g, opts.color.b);
+  P.size.push(opts.size);
+  P.seed.push(Math.random());
+  P.alpha.push(opts.alpha !== undefined ? opts.alpha : 1);
+}
+
+const colPetal = () => {
+  const t = Math.random();
+  return new THREE.Color().lerpColors(
+    new THREE.Color(0.55, 0.95, 0.62),
+    new THREE.Color(0.95, 1.0, 0.95),
+    t * 0.7
+  );
+};
+const colTip = () => new THREE.Color(1.0, 0.72, 0.84);
+const colStem = () => new THREE.Color(0.32, 0.58, 0.38);
+const colStamen = () => new THREE.Color(1.0, 0.86, 0.58);
+
+// petal: circular-arc bend in local XY, width along Z, origin at petal base
+function addPetal(origin, quat, len, width, bend, count, baseDelay, colorFn, sizeBase) {
+  const R = len / bend;
+  const v = new THREE.Vector3();
+  for (let i = 0; i < count; i++) {
+    const u = Math.pow(Math.random(), 0.85);
+    const w = (Math.random() * 2 - 1);
+    const th = bend * u;
+    const halfw = width * 0.5 * Math.sin(Math.PI * Math.min(u * 1.15, 1));
+    v.set(
+      R * (1 - Math.cos(th)) - w * w * halfw * 0.35,
+      R * Math.sin(th),
+      w * halfw
+    );
+    v.applyQuaternion(quat).add(origin);
+    const isTip = u > 0.78 && Math.random() < 0.3;
+    push(v, {
+      delay: baseDelay + u * 0.12 + Math.random() * 0.05,
+      color: isTip ? colTip() : colorFn(),
+      size: sizeBase * rnd(0.8, 1.25)
+    });
+  }
+}
+
+function addLily(center, tiltEuler, lilyIdx) {
+  const tilt = new THREE.Quaternion().setFromEuler(tiltEuler);
+  const baseDelay = 0.24 + lilyIdx * 0.1;
+  for (let p = 0; p < 6; p++) {
+    const spin = new THREE.Quaternion().setFromAxisAngle(V(0, 1, 0), (p / 6) * Math.PI * 2 + rnd(-0.1, 0.1));
+    const quat = tilt.clone().multiply(spin);
+    addPetal(center, quat, rnd(1.25, 1.45), rnd(0.52, 0.64), rnd(1.75, 2.05), 150, baseDelay + p * 0.035, colPetal, 0.075);
+  }
+  // stamens
+  for (let s = 0; s < 5; s++) {
+    const a = (s / 5) * Math.PI * 2;
+    const dir = V(Math.cos(a) * 0.22, 1, Math.sin(a) * 0.22).normalize().applyQuaternion(tilt);
+    for (let k = 0; k < 12; k++) {
+      const t = k / 11;
+      const v = center.clone().addScaledVector(dir, 0.52 * t);
+      v.x += rnd(-0.015, 0.015); v.z += rnd(-0.015, 0.015);
+      push(v, {
+        delay: baseDelay + 0.18 + t * 0.08,
+        color: colStamen(),
+        size: (k > 8 ? 0.1 : 0.055) * rnd(0.85, 1.15)
+      });
+    }
+  }
+}
+
+function addStem(from, to, ctrl, count, delay0) {
+  const curve = new THREE.QuadraticBezierCurve3(from, ctrl, to);
+  for (let i = 0; i < count; i++) {
+    const t = i / (count - 1);
+    const v = curve.getPoint(t);
+    v.x += rnd(-0.03, 0.03); v.z += rnd(-0.03, 0.03);
+    push(v, {
+      delay: delay0 + (1 - t) * 0.18,
+      color: colStem(),
+      size: 0.052 * rnd(0.8, 1.2)
+    });
+  }
+}
+
+const bind = V(0, -2.25, 0);
+const lilies = [
+  { c: V(0, 1.2, 0),      e: new THREE.Euler(0.06, 0, 0.04) },
+  { c: V(-0.92, 0.72, 0.18), e: new THREE.Euler(0.18, 0.3, 0.62) },
+  { c: V(0.9, 0.82, -0.12),  e: new THREE.Euler(-0.12, -0.2, -0.58) }
+];
+lilies.forEach((L, i) => {
+  addLily(L.c, L.e, i);
+  addStem(L.c.clone().add(V(0, -0.05, 0)), bind, V(L.c.x * 0.25, -0.9, L.c.z * 0.4), 62, 0.0);
+});
+// leaves on the stems
+{
+  const q1 = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.2, 0.4, 2.4));
+  addPetal(V(-0.12, -0.85, 0.05), q1, 1.05, 0.3, 1.15, 90, 0.12, colStem, 0.058);
+  const q2 = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.15, -0.5, -2.5));
+  addPetal(V(0.14, -1.15, -0.04), q2, 0.95, 0.26, 1.25, 80, 0.15, colStem, 0.058);
+}
+// baby's-breath sparkles
+for (let i = 0; i < 46; i++) {
+  const a = Math.random() * Math.PI * 2;
+  const r = rnd(0.7, 1.7);
+  push(V(Math.cos(a) * r, rnd(0.3, 2.1), Math.sin(a) * r * 0.7), {
+    delay: rnd(0.5, 0.75),
+    color: new THREE.Color(0.95, 1.0, 0.97),
+    size: rnd(0.03, 0.05)
+  });
+}
+// ambient floating letter dust
+for (let i = 0; i < 220; i++) {
+  const v = V(rnd(-3.6, 3.6), rnd(-3.2, 3.4), rnd(-2.4, 1.6));
+  P.pos.push(v.x, v.y, v.z);
+  P.start.push(v.x, v.y, v.z);
+  P.delay.push(0);
+  P.letter.push(Math.floor(Math.random() * ATLAS_LETTERS.length));
+  P.color.push(0.38, 0.55, 0.44);
+  P.size.push(rnd(0.028, 0.05));
+  P.seed.push(Math.random());
+  P.alpha.push(0.22);
+}
+
+// ---- three.js scene ----
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false, powerPreference: 'high-performance' });
+} catch (e) {
+  document.getElementById('intro').style.display = 'none';
+  document.getElementById('fallback').style.display = 'flex';
+  throw e;
+}
+renderer.setClearColor(0x000000, 1);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+document.getElementById('scene').appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+const group = new THREE.Group();
+scene.add(group);
+
+const count = P.pos.length / 3;
+const geo = new THREE.BufferGeometry();
+geo.setAttribute('position', new THREE.Float32BufferAttribute(P.pos, 3));
+geo.setAttribute('aStart', new THREE.Float32BufferAttribute(P.start, 3));
+geo.setAttribute('aDelay', new THREE.Float32BufferAttribute(P.delay, 1));
+geo.setAttribute('aLetter', new THREE.Float32BufferAttribute(P.letter, 1));
+geo.setAttribute('aColor', new THREE.Float32BufferAttribute(P.color, 3));
+geo.setAttribute('aSize', new THREE.Float32BufferAttribute(P.size, 1));
+geo.setAttribute('aSeed', new THREE.Float32BufferAttribute(P.seed, 1));
+geo.setAttribute('aAlpha', new THREE.Float32BufferAttribute(P.alpha, 1));
+
+const uniforms = {
+  uTime: { value: 0 },
+  uProgress: { value: 0 },
+  uPulse: { value: 0 },
+  uPixelScale: { value: 1000 },
+  uAtlas: { value: makeAtlas() }
+};
+
+const material = new THREE.ShaderMaterial({
+  uniforms,
+  transparent: true,
+  depthWrite: false,
+  blending: THREE.AdditiveBlending,
+  vertexShader: `
+    attribute vec3 aStart;
+    attribute float aDelay, aLetter, aSize, aSeed, aAlpha;
+    attribute vec3 aColor;
+    uniform float uTime, uProgress, uPulse, uPixelScale;
+    varying float vLetter, vAlpha;
+    varying vec3 vColor;
+    void main() {
+      float t = clamp((uProgress - aDelay) / max(1.0 - aDelay, 0.001), 0.0, 1.0);
+      t = t * t * (3.0 - 2.0 * t);
+      float spin = (1.0 - t) * 1.6;
+      float cs = cos(spin), sn = sin(spin);
+      vec3 start = vec3(aStart.x * cs - aStart.z * sn, aStart.y, aStart.x * sn + aStart.z * cs);
+      vec3 pos = mix(start, position, t);
+      float sway = 0.022 * t;
+      pos.x += sin(uTime * 1.15 + aSeed * 6.2831 + pos.y * 1.4) * sway;
+      pos.z += cos(uTime * 0.9 + aSeed * 6.2831) * sway;
+      pos.y += sin(uTime * 0.7 + aSeed * 12.56) * sway * 0.6;
+      vec4 mv = modelViewMatrix * vec4(pos, 1.0);
+      float twinkle = 0.78 + 0.22 * sin(uTime * 2.2 + aSeed * 40.0);
+      gl_PointSize = aSize * (1.0 + 0.4 * uPulse) * uPixelScale / max(-mv.z, 0.1);
+      vLetter = aLetter;
+      vColor = aColor * (1.0 + 0.9 * uPulse);
+      vAlpha = aAlpha * (0.3 + 0.7 * t) * twinkle;
+      gl_Position = projectionMatrix * mv;
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D uAtlas;
+    varying float vLetter, vAlpha;
+    varying vec3 vColor;
+    void main() {
+      float col = mod(vLetter, 6.0);
+      float row = floor(vLetter / 6.0);
+      vec2 uv = (vec2(col, row) + gl_PointCoord) / 6.0;
+      float a = texture2D(uAtlas, uv).a;
+      if (a < 0.03) discard;
+      gl_FragColor = vec4(vColor, a * vAlpha);
+    }
+  `
+});
+group.add(new THREE.Points(geo, material));
+
+function resize() {
+  const w = window.innerWidth, h = window.innerHeight;
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  const halfFovTan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  const fitWidthZ = 1.95 / (halfFovTan * camera.aspect);
+  camera.position.set(0, 0.15, Math.min(Math.max(fitWidthZ, 7.4), 13.5));
+  camera.lookAt(0, -0.15, 0);
+  camera.updateProjectionMatrix();
+  uniforms.uPixelScale.value = (h * renderer.getPixelRatio()) / (2 * halfFovTan);
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ---- animation flow ----
+const BLOOM_SECONDS = 5.2;
+let opened = false;
+let openTime = 0;
+let wishShown = false;
+const clock = new THREE.Clock();
+
+document.getElementById('openBtn').addEventListener('click', () => {
+  if (opened) return;
+  opened = true;
+  openTime = clock.getElapsedTime();
+  document.getElementById('intro').classList.add('hidden');
+  haptic('medium');
+});
+
+window.addEventListener('pointerdown', (e) => {
+  if (!opened || e.target.closest('#intro')) return;
+  uniforms.uPulse.value = 1;
+  haptic('light');
+});
+
+function animate() {
+  requestAnimationFrame(animate);
+  const t = clock.getElapsedTime();
+  uniforms.uTime.value = t;
+  uniforms.uPulse.value *= 0.955;
+  if (opened) {
+    const p = Math.min((t - openTime) / BLOOM_SECONDS, 1);
+    uniforms.uProgress.value = p;
+    if (p > 0.9 && !wishShown) {
+      wishShown = true;
+      document.getElementById('wish').classList.add('visible');
+      haptic('success');
+    }
+  }
+  group.rotation.y = t * 0.12;
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>
